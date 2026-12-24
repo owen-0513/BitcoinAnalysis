@@ -1,260 +1,86 @@
 <template>
-  <div class="crypto-data">
-    <h1>加密貨幣資訊</h1>
-
-    <img
-      v-if="cryptoImage"
-      :src="cryptoImage"
-      alt="Cryptocurrency"
-      class="crypto-image"
-    />
-
-    <div class="tabs">
-      <button
-        @click="updateTab('btc')"
-        :class="{ active: activeTab === 'btc' }"
-      >
-        比特幣資料
-      </button>
-      <button
-        @click="updateTab('eth')"
-        :class="{ active: activeTab === 'eth' }"
-      >
-        以太幣資料
-      </button>
-      <button
-        @click="updateTab('btc_predict')"
-        :class="{ active: activeTab === 'btc_predict' }"
-      >
-        比特幣預測
-      </button>
-      <button
-        @click="updateTab('eth_predict')"
-        :class="{ active: activeTab === 'eth_predict' }"
-      >
-        以太幣預測
-      </button>
+  <main class="market">
+    <small>MARKET LAB / USD</small>
+    <h1>加密貨幣分析</h1>
+    <div class="switches">
+      <button v-for="(label,i) in labels" :key="label" :aria-pressed="tab===i" @click="choose(i)">{{ label }}</button>
     </div>
-
-    <div class="tab-content">
-      <div v-if="activeTab === 'btc'">
-        <div class="data-section" v-if="bitcoin">
-          <p><strong>名稱:</strong> {{ bitcoin.name }}</p>
-          <p><strong>價格:</strong> ${{ bitcoin.current_price }}</p>
-          <p><strong>市值:</strong> {{ bitcoin.market_cap }}</p>
-          <p><strong>交易量:</strong> {{ bitcoin.total_volume }}</p>
-        </div>
-        <div v-else>
-          <p>載入中...</p>
-        </div>
-      </div>
-
-      <div v-if="activeTab === 'eth'">
-        <div class="data-section" v-if="ethereum">
-          <p><strong>名稱:</strong> {{ ethereum.name }}</p>
-          <p><strong>價格:</strong> ${{ ethereum.current_price }}</p>
-          <p><strong>市值:</strong> {{ ethereum.market_cap }}</p>
-          <p><strong>交易量:</strong> {{ ethereum.total_volume }}</p>
-        </div>
-        <div v-else>
-          <p>載入中...</p>
-        </div>
-      </div>
-
-      <div v-if="activeTab === 'btc_predict'">
-        <h2>比特幣未來價格預測</h2>
-        <div class="data-section" v-if="predictedBtcPrice !== null">
-          <p><strong>當前價格:</strong> ${{ currentBtcPrice }}</p>
-          <!-- 顯示當前價格 -->
-          <p><strong>預測價格:</strong> ${{ predictedBtcPrice }}</p>
-          <p>
-            <strong>建議買入價格:</strong> ${{
-              recommendations["建議買入價格"]
-            }}
-          </p>
-          <p><strong>止盈價格:</strong> ${{ recommendations["止盈價格"] }}</p>
-          <p><strong>止損價格:</strong> ${{ recommendations["止損價格"] }}</p>
-          <p><strong>交易建議:</strong> {{ recommendations["交易建議"] }}</p>
-          <p><strong>預測生成時間:</strong> {{ predictionTime }}</p>
-          <p class="risk-warning">風險提示：本預測僅供參考，實際交易需謹慎。</p>
-        </div>
-        <div v-else>
-          <p>預測資料載入中...</p>
-        </div>
-      </div>
-
-      <div v-if="activeTab === 'eth_predict'">
-        <h2>以太幣未來價格預測</h2>
-        <div class="data-section" v-if="predictedEthPrice !== null">
-          <p><strong>當前價格:</strong> ${{ currentEthPrice }}</p>
-          <!-- 顯示當前價格 -->
-          <p><strong>預測價格:</strong> ${{ predictedEthPrice }}</p>
-          <p>
-            <strong>建議買入價格:</strong> ${{
-              ethRecommendations["建議買入價格"]
-            }}
-          </p>
-          <p>
-            <strong>止盈價格:</strong> ${{ ethRecommendations["止盈價格"] }}
-          </p>
-          <p>
-            <strong>止損價格:</strong> ${{ ethRecommendations["止損價格"] }}
-          </p>
-          <p><strong>交易建議:</strong> {{ ethRecommendations["交易建議"] }}</p>
-          <p><strong>預測生成時間:</strong> {{ predictionTime }}</p>
-          <p class="risk-warning">風險提示：本預測僅供參考，實際交易需謹慎。</p>
-        </div>
-        <div v-else>
-          <p>預測資料載入中...</p>
-        </div>
-      </div>
-    </div>
-  </div>
+    <section aria-live="polite">
+      <header><h2>{{ labels[tab] }}</h2><button :disabled="pending[key]" @click="load(key)">重新載入</button></header>
+      <p v-if="pending[key]" role="status">正在連線，休眠中的服務可能需要約一分鐘啟動。</p>
+      <p v-if="errors[key]" class="warning">{{ errors[key] }} {{ row ? '保留上次讀取的資料。' : '請稍後再試。' }}</p>
+      <template v-if="row">
+        <p :class="{warning: stale}">{{ stale ? '歷史快取，非即時行情' : 'CoinGecko 資料快照' }} · {{ stamp }}</p>
+        <strong>{{ usd(row.current_price) }}</strong>
+        <p>{{ tab < 2 ? '資料時間的美元價格' : '模型輸入的最後一筆價格' }}</p>
+        <dl v-if="tab < 2"><div><dt>市值</dt><dd>{{ usd(row.market_cap) }}</dd></div><div><dt>24 小時交易量</dt><dd>{{ usd(row.total_volume) }}</dd></div></dl>
+        <template v-else>
+          <dl><div><dt>隨機森林模型估計值</dt><dd>{{ usd(row.predicted_price) }}</dd></div></dl>
+          <details v-if="row.recommendations"><summary>查看原始模型策略輸出</summary>
+            <dl><div v-for="(value,label) in row.recommendations" :key="label"><dt>{{ label }}</dt><dd>{{ typeof value === 'number' ? usd(value) : value }}</dd></div></dl>
+          </details>
+          <p>僅供模型實驗展示。結果依據上述歷史資料計算，未驗證預測準確率。</p>
+        </template>
+      </template>
+    </section>
+  </main>
 </template>
-
 <script>
-import axios from "axios";
-
+import axios from 'axios';
+const origin = process.env.VUE_APP_API_URL || 'https://bitcoinanalysis.onrender.com';
 export default {
+  name: 'BitcoinData',
   data() {
-    return {
-      activeTab: "btc",
-      bitcoin: null,
-      ethereum: null,
-      predictedBtcPrice: null,
-      predictedEthPrice: null,
-      recommendations: {},
-      ethRecommendations: {},
-      predictionTime: null, // 新增預測生成時間
-      currentBtcPrice: null, // 新增當前比特幣價格
-      currentEthPrice: null, // 新增當前以太幣價格
-    };
-  },
-  mounted() {
-    this.fetchCryptocurrencyData();
-    this.fetchPredictedPrices();
+    return { tab: 0, labels: ['比特幣資料','以太幣資料','比特幣預測','以太幣預測'],
+      pending: {}, errors: {}, values: {} };
   },
   computed: {
-    cryptoImage() {
-      if (this.activeTab === "btc" || this.activeTab === "btc_predict") {
-        return require("@/assets/bitcoin.png");
-      } else if (this.activeTab === "eth" || this.activeTab === "eth_predict") {
-        return require("@/assets/eth.png");
-      } else {
-        return null;
-      }
+    key() { return ['cryptocurrency','cryptocurrency','predict','predict_eth'][this.tab]; },
+    row() {
+      const data = this.values[this.key];
+      if (this.tab >= 2) return data;
+      return data && data.find(item => item.id === (this.tab ? 'ethereum' : 'bitcoin'));
     },
+    stamp() {
+      const time = Date.parse(this.row.as_of);
+      return Number.isFinite(time) ? new Date(time).toLocaleString('zh-TW') : '來源未提供時間';
+    },
+    stale() {
+      const age = Date.now() - Date.parse(this.row.as_of);
+      return this.errors[this.key] || this.row.cached !== false || !Number.isFinite(age) || age < 0 || age > 900000;
+    }
   },
+  mounted() { this.load(this.key); },
   methods: {
-    async fetchCryptocurrencyData() {
+    choose(i) { this.tab = i; if (!this.values[this.key] || this.errors[this.key]) this.load(this.key); },
+    usd(n) { return Number.isFinite(n) ? n.toLocaleString('en-US',{style:'currency',currency:'USD'}) : '—'; },
+    async load(key) {
+      if (this.pending[key]) return;
+      this.pending[key] = true;
       try {
-        const response = await axios.get(
-          "https://bitcoinanalysis.onrender.com/cryptocurrency"
-        );
-        this.bitcoin = response.data.find((coin) => coin.id === "bitcoin");
-        this.ethereum = response.data.find((coin) => coin.id === "ethereum");
-        this.currentBtcPrice = this.bitcoin.current_price; // 設定當前比特幣價格
-        this.currentEthPrice = this.ethereum.current_price; // 設定當前以太幣價格
-      } catch (error) {
-        console.error("無法獲取加密貨幣資料：", error);
-      }
-    },
-    async fetchPredictedPrices() {
-      try {
-        const btcResponse = await axios.get(
-          "https://bitcoinanalysis.onrender.com/predict"
-        );
-        this.predictedBtcPrice = btcResponse.data.predicted_price;
-        this.recommendations = btcResponse.data.recommendations;
-        this.predictionTime = new Date().toLocaleString(); // 設定預測生成時間
-
-        const ethResponse = await axios.get(
-          "https://bitcoinanalysis.onrender.com/predict_eth"
-        );
-        this.predictedEthPrice = ethResponse.data.predicted_price;
-        this.ethRecommendations = ethResponse.data.recommendations;
-      } catch (error) {
-        console.error("無法獲取預測價格：", error);
-      }
-    },
-    updateTab(tab) {
-      this.activeTab = tab;
-      console.log("Active Tab:", this.activeTab);
-    },
-  },
+        const { data } = await axios.get(origin + '/' + key, { timeout: 75000 });
+        const valid = key === 'cryptocurrency'
+          ? Array.isArray(data) && ['bitcoin','ethereum'].every(id => data.some(x => x.id === id && Number.isFinite(x.current_price)))
+          : data && Number.isFinite(data.predicted_price) && Number.isFinite(data.current_price);
+        if (!valid) throw new Error('Invalid data');
+        this.values[key] = data;
+        this.errors[key] = '';
+      } catch (e) {
+        this.errors[key] = e.code === 'ECONNABORTED' ? '連線逾時。' : '暫時無法取得完整資料。';
+      } finally { this.pending[key] = false; }
+    }
+  }
 };
 </script>
-
 <style scoped>
-.crypto-data {
-  text-align: center;
-  margin-top: 50px;
-}
-
-.crypto-image {
-  max-width: 250px;
-  margin-bottom: 30px;
-  display: block;
-  margin-left: auto;
-  margin-right: auto;
-  border-radius: 10px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
-
-.tabs {
-  margin-bottom: 30px;
-}
-
-.tabs button {
-  background-color: #f1f1f1;
-  border: 2px solid #007bff;
-  border-radius: 25px;
-  padding: 10px 20px;
-  margin: 0 10px;
-  font-size: 16px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-}
-
-.tabs button.active {
-  background-color: #007bff;
-  color: #fff;
-  font-weight: bold;
-}
-
-.tabs button:hover {
-  background-color: #0056b3;
-  color: white;
-  transform: translateY(-2px);
-}
-
-.data-section {
-  background-color: #f9f9f9;
-  padding: 20px;
-  border-radius: 10px;
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
-  max-width: 600px;
-  margin: 20px auto;
-}
-
-.data-section p {
-  font-size: 18px;
-  line-height: 1.6;
-}
-
-h1 {
-  font-size: 28px;
-  margin-bottom: 20px;
-}
-
-h2 {
-  font-size: 24px;
-  margin-bottom: 15px;
-}
-
-.risk-warning {
-  color: red;
-  font-weight: bold;
-}
+.market{max-width:900px;margin:48px auto;padding:0 5%;color:#172840;line-height:1.65;text-align:left}
+small{color:#2454bf;letter-spacing:2px;font-weight:bold}h1{margin:6px 0 22px}h2{font-size:21px;margin:0}
+.switches,dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+button{font:inherit;font-weight:600;padding:10px;border:1px solid #cad6e6;background:white;color:#204698;border-radius:9px;cursor:pointer}
+button[aria-pressed=true]{background:#1949b6;color:white}button:disabled{opacity:.5;cursor:wait}
+section{margin:18px 0;border:1px solid #dae1ec;border-radius:16px;background:white;padding:clamp(15px,4vw,36px)}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}header button{font-size:14px}
+strong{font-size:clamp(26px,6vw,50px);letter-spacing:-1px}p,dt{color:#51647c;font-size:15px}.warning{background:#fff3da;color:#754600;padding:10px;border-radius:6px}
+dl div{background:#eff4fb;padding:15px;border-radius:10px}dd{margin:5px 0 0;font-weight:700;overflow-wrap:anywhere}summary{cursor:pointer;color:#1949b6}
+@media(min-width:680px){.switches{grid-template-columns:repeat(4,1fr)}}@media(max-width:620px){dl{grid-template-columns:1fr}}
 </style>

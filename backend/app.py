@@ -3,7 +3,9 @@ import requests
 import pandas as pd
 import joblib
 from flask_cors import CORS
-from apscheduler.schedulers.background import BackgroundScheduler
+from threading import Lock
+from time import monotonic
+from get_historical_data import coingecko, save_csv
 import os
 from datetime import datetime, timedelta
 
@@ -16,57 +18,57 @@ CORS(app)
 model = joblib.load(os.getenv("BITCOIN_MODEL_PATH", "bitcoin_price_model.pkl"))
 eth_model = joblib.load(os.getenv("ETHEREUM_MODEL_PATH", "ethereum_price_model.pkl"))
 
+# Gunicorn imports the module, so refresh on demand rather than in __main__.
+_locks = {kind: Lock() for kind in ('market', 'history')}
+_deadlines = {}
+_status = {}
+
+
+def refresh(kind, action):
+    with _locks[kind]:
+        if monotonic() >= _deadlines.get(kind, 0):
+            try:
+                _status[kind] = action()
+            except Exception as exc:
+                app.logger.warning('%s refresh failed: %s (%s)', kind, type(exc).__name__,
+                                   getattr(getattr(exc, 'response', None), 'status_code', None))
+                _status[kind] = {}
+            _deadlines[kind] = monotonic() + (300 if all(_status[kind].values()) and _status[kind] else 60)
+        return _status[kind]
+
+
 def fetch_and_update_data():
-    """抓取比特幣和以太幣的即時市場數據並保存到本地 CSV 文件"""
-    BITCOIN_API_URL = "https://api.coingecko.com/api/v3/coins/markets"
-    PARAMS = {
-        "vs_currency": "usd",
-        "ids": "bitcoin,ethereum",  
-        "order": "market_cap_desc",
-        "per_page": 2,
-        "page": 1,
-        "sparkline": False,
-    }
-
-    try:
-        response = requests.get(BITCOIN_API_URL, params=PARAMS)
-        response.raise_for_status()
-        data = response.json()
-        if data:
-            df = pd.DataFrame(data)
-            df.to_csv("cryptocurrency_prices.csv", index=False)
-            print("比特幣和以太幣資料已更新")
-            return True
-        else:
-            print("未能獲取數據")
-    except requests.exceptions.RequestException as e:
-        print(f"請求失敗: {e}")
-
-    return False
+    rows = coingecko('coins/markets', {'vs_currency': 'usd', 'ids': 'bitcoin,ethereum'})
+    frame = pd.DataFrame(rows)
+    if len(frame) != 2 or set(frame.id) != {'bitcoin', 'ethereum'}:
+        raise ValueError('Incomplete market response')
+    frame['current_price'] = pd.to_numeric(frame['current_price'])
+    if not frame.current_price.between(0, float('inf'), inclusive='neither').all():
+        raise ValueError('Invalid market response')
+    frame = frame[['id','name','current_price','market_cap','total_volume','last_updated']]
+    save_csv(frame, 'cryptocurrency_prices.csv')
+    return {'market': True}
 
 
-def ensure_features_current(max_age_minutes=5):
-    """確認特徵檔案在指定時間內已更新，否則重新生成"""
-    now = datetime.utcnow()
-    for asset in ["btc", "eth"]:
-        path = f"{asset}_features.csv"
-        if not os.path.exists(path):
-            update_feature_files()
-            return
-        mtime = datetime.utcfromtimestamp(os.path.getmtime(path))
-        if now - mtime > timedelta(minutes=max_age_minutes):
-            update_feature_files()
-            return
+def as_utc(value):
+    stamp = pd.to_datetime(value, utc=True, errors='coerce')
+    return None if pd.isna(stamp) else stamp.isoformat()
 
-@app.route("/cryptocurrency", methods=["GET"])
+
+@app.route('/cryptocurrency')
 def get_cryptocurrency_data():
-    """返回比特幣和以太幣的市場數據"""
+    updated = refresh('market', fetch_and_update_data).get('market', False)
     try:
-        df = pd.read_csv("cryptocurrency_prices.csv")
-        crypto_info = df[["id", "name", "current_price", "market_cap", "total_volume"]].to_dict(orient="records")
-        return jsonify(crypto_info)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        df = pd.read_csv('cryptocurrency_prices.csv')
+        rows = df.reindex(columns=['id','name','current_price','market_cap','total_volume','last_updated'])
+        result = rows.astype(object).where(rows.notna(), None).to_dict(orient='records')
+        for row in result:
+            row['as_of'] = as_utc(row.pop('last_updated'))
+            row['cached'] = not updated or not row['as_of']
+        return jsonify(result)
+    except Exception:
+        return jsonify(error='Market data unavailable'), 503
+
 
 def calculate_recommendations(last_price, rsi, macd, signal_line, smc_support, smc_resistance):
     """根據技術指標生成交易建議"""
@@ -134,7 +136,9 @@ def predict_price(asset):
         )
 
         return {
-            "predicted_price": prediction[0],
+            "predicted_price": float(prediction[0]),
+            "current_price": float(last_price),
+            "as_of": as_utc(df['timestamp'].iloc[-1]) if 'timestamp' in df else None,
             "recommendations": recommendations
         }
     except KeyError as e:
@@ -144,51 +148,24 @@ def predict_price(asset):
         print(f"其他錯誤: {e}")
         return {"error": str(e)}
 
-@app.route("/predict", methods=["GET"])
+def prediction_response(asset):
+    updated = refresh('history', update_feature_files).get(asset, False)
+    result = predict_price(asset)
+    if 'error' in result:
+        return jsonify(error='Model data unavailable'), 503
+    result['cached'] = not updated or not result.get('as_of')
+    return jsonify(result)
+
+
+@app.route('/predict')
 def predict():
-    """預測比特幣價格並生成交易建議"""
-    try:
-        ensure_features_current()
-        df = pd.read_csv("btc_features.csv")
+    return prediction_response('btc')
 
-        # 確保沒有空值
-        df.fillna(0, inplace=True)
 
-        last_price = df["price"].iloc[-1]
-        result = predict_price("btc")
-        result["current_price"] = last_price  # 添加當前價格
-        return jsonify(result)
-    except Exception as e:
-        print(f"其他錯誤: {e}")
-        return jsonify({"error": str(e)}), 500
-
-@app.route("/predict_eth", methods=["GET"])
+@app.route('/predict_eth')
 def predict_eth():
-    """預測以太幣價格並生成交易建議"""
-    try:
-        ensure_features_current()
-        df = pd.read_csv("eth_features.csv")
-
-        # 確保沒有空值
-        df.fillna(0, inplace=True)
-
-        last_price = df["price"].iloc[-1]
-        result = predict_price("eth")
-        result["current_price"] = last_price  # 添加當前價格
-        return jsonify(result)
-    except Exception as e:
-        print(f"其他錯誤: {e}")
-        return jsonify({"error": str(e)}), 500
-
-def scheduled_job():
-    if fetch_and_update_data():
-        update_feature_files()
+    return prediction_response('eth')
 
 
-if __name__ == "__main__":
-    # 定時抓取數據並更新特徵
-    scheduler = BackgroundScheduler()
-    scheduler.add_job(scheduled_job, "interval", minutes=5)
-    scheduler.start()
-    scheduled_job()
-    app.run(host="0.0.0.0", port=5000, debug=True)
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000)

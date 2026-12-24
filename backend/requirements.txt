@@ -149,7 +149,7 @@ rpds-py
 rsa
 safetensors
 schedule
-scikit-learn
+scikit-learn==1.5.2
 scipy
 six
 sniffio
