@@ -1,5 +1,5 @@
 import pandas as pd
-import requests
+from get_historical_data import save_csv
 from get_historical_data import update_historical_data
 
 def calculate_rsi(series, window):
@@ -24,14 +24,6 @@ def calculate_smc_support_resistance(df, window=14):
     df['rolling_min'] = df['price'].rolling(window=window).min()
     return df['rolling_max'], df['rolling_min']
 
-def get_current_price(asset_name):
-    """從 CoinGecko API 獲取當前價格"""
-    url = f"https://api.coingecko.com/api/v3/simple/price?ids={asset_name}&vs_currencies=usd"
-    response = requests.get(url)
-    if response.status_code == 200:
-        return response.json().get(asset_name, {}).get("usd", None)
-    return None
-
 def calculate_features(df, asset_name):
     """計算指定資產的所有技術指標"""
     if 'price' not in df.columns:
@@ -53,28 +45,26 @@ def calculate_features(df, asset_name):
     # 計算 SMC 支撐與阻力
     df["smc_resistance"], df["smc_support"] = calculate_smc_support_resistance(df, window=14)
 
-    # 獲取當前價格並添加到數據框中
-    df["current_price"] = get_current_price(asset_name.lower())
+    df["current_price"] = df["price"]
     
     # 填充 NaN 值
     df.fillna(0, inplace=True)
 
     # 保存結果
     output_filename = f"{asset_name.lower()}_features.csv"
-    df.to_csv(output_filename, index=False)
+    save_csv(df, output_filename)
     print(f"{asset_name} 的特徵數據已保存到 {output_filename}")
 
 
 def update_feature_files():
-    """更新歷史數據並重新計算特徵"""
-    update_historical_data("bitcoin", "bitcoin_historical_prices.csv")
-    update_historical_data("ethereum", "ethereum_historical_prices.csv")
+    updated = {}
+    for coin, symbol in [('bitcoin', 'btc'), ('ethereum', 'eth')]:
+        filename = coin + '_historical_prices.csv'
+        updated[symbol] = update_historical_data(coin, filename)
+        if updated[symbol]:
+            calculate_features(pd.read_csv(filename), symbol.upper())
+    return updated
 
-    btc_df = pd.read_csv("bitcoin_historical_prices.csv")
-    eth_df = pd.read_csv("ethereum_historical_prices.csv")
-
-    calculate_features(btc_df, "BTC")
-    calculate_features(eth_df, "ETH")
 
 def main():
     """主函數：更新並計算特徵"""
